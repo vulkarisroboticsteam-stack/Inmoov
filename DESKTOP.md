@@ -10,6 +10,8 @@ A versão aparece ao lado do nome do aplicativo e vem de `frontend/package.json`
 - Linux x64 e ARM64: `.AppImage` e pacote `.deb`.
 - macOS Intel e Apple Silicon: `.dmg` e `.zip`.
 
+O botão **Verificar atualizações** consulta as releases versionadas pelas tags `v*`. Windows e Linux baixam a atualização e oferecem reinício para instalá-la. Como os builds atuais de macOS não têm assinatura, o botão abre a página da release para a atualização manual.
+
 O Windows ARM64 não está incluído porque a versão do MediaPipe usada pelo projeto não oferece wheel para essa plataforma. O firmware da ESP32 continua sendo carregado separadamente pela Arduino IDE.
 
 Os pacotes de macOS serão gerados sem assinatura/notarização. Para distribuição pública no macOS, será necessário configurar as credenciais de assinatura da Apple no GitHub.
@@ -51,7 +53,7 @@ O empacotamento deve ser executado no sistema de destino. Para Linux e macOS, us
 ## Builds automáticos no GitHub
 
 - Cada push para `main` gera instaladores como artefatos do workflow **Build desktop installers** e atualiza a pré-release `continuous` com o build mais recente. Os artefatos da execução ficam disponíveis por 30 dias; os arquivos da pré-release permanecem até o próximo push, quando são substituídos.
-- Criar uma tag `v*` executa a matriz e publica uma GitHub Release versionada, por exemplo `v0.1.1`. Essas releases preservam os instaladores daquela versão.
+- Criar uma tag `v*` executa a matriz e publica uma GitHub Release versionada, por exemplo `v0.1.1`. Essas releases preservam os instaladores daquela versão e os metadados usados pelo atualizador em Windows e Linux. A pré-release móvel `continuous` não é oferecida pelo botão de atualização.
 - Os binários ficam nos artefatos e releases, não no histórico Git. Assim, o repositório não acumula executáveis grandes no histórico de código.
 
 ## Dependências no computador de destino

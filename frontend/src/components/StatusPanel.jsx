@@ -32,7 +32,17 @@ export default function StatusPanel({
   onRenameMotion,
   onDeleteMotion,
   onClearMotionError,
-  motionError
+  motionError,
+  onToggleFinger,
+  onToggleGesture,
+  onMaintenanceModeChange,
+  onMaintenanceFingerChange,
+  controlBusy,
+  controlError,
+  desktopInfo,
+  updateStatus,
+  onCheckForUpdates,
+  onInstallUpdate
 }) {
   const [isCameraModalOpen, setIsCameraModalOpen] = useState(false);
   const [isMotionNameModalOpen, setIsMotionNameModalOpen] = useState(false);
@@ -40,6 +50,12 @@ export default function StatusPanel({
   const [motionModalMode, setMotionModalMode] = useState('create');
   const appVersion = import.meta.env.VITE_APP_VERSION;
   const selectedMotion = motionList.find((motion) => motion.id === data.selected_motion_id);
+  const isMaintenanceMode = data.control_mode === 'maintenance';
+  const currentGesture = /^\$[01]{5},\d{3}$/.test(data.fingers_str || '')
+    ? data.fingers_str.slice(0, 6)
+    : null;
+  const blockedGestures = data.blocked_gestures || [];
+  const currentGestureBlocked = currentGesture && blockedGestures.includes(currentGesture);
 
   const handleConfirmMotionModal = async () => {
     const result = motionModalMode === 'rename'
@@ -76,6 +92,51 @@ export default function StatusPanel({
     return result;
   };
 
+  const describeGesture = (gesture) => {
+    const names = fingers
+      .filter((_, index) => gesture[index + 1] === '1')
+      .map((finger) => finger.name.toLowerCase());
+    return names.length ? names.join(' + ') : 'Punho fechado';
+  };
+
+  const outputBits = /^\$[01]{5},\d{3}$/.test(data.tx_command || '')
+    ? data.tx_command.slice(1, 6)
+    : '11111';
+  const updateIsBusy = ['checking', 'available', 'downloading'].includes(updateStatus.status);
+  const updateButtonLabel = updateStatus.status === 'downloaded'
+    ? 'Reiniciar para atualizar'
+    : updateStatus.status === 'checking'
+      ? 'Verificando…'
+      : updateStatus.status === 'downloading'
+        ? `Baixando ${Math.round(updateStatus.percent || 0)}%`
+        : desktopInfo?.platform === 'darwin' || updateStatus.status === 'manual'
+          ? 'Abrir releases'
+          : 'Verificar atualizações';
+
+  const getUpdateMessage = () => {
+    const version = updateStatus.version ? `v${updateStatus.version}` : null;
+    switch (updateStatus.status) {
+      case 'checking':
+        return 'Consultando a release estável do GitHub…';
+      case 'available':
+        return `${version || 'Nova versão'} encontrada. O download começou.`;
+      case 'downloading':
+        return `Baixando ${version || 'atualização'}…`;
+      case 'downloaded':
+        return `${version || 'Atualização'} pronta para instalar.`;
+      case 'not-available':
+        return `Você já está na versão mais recente${version ? ` (${version})` : ''}.`;
+      case 'manual':
+        return 'No macOS, baixe a release e substitua o aplicativo manualmente.';
+      case 'error':
+        return updateStatus.message || 'Não foi possível consultar as releases do GitHub.';
+      default:
+        return desktopInfo?.isPackaged
+          ? `Versão atual v${desktopInfo.version || appVersion}.`
+          : 'Atualizações disponíveis na versão instalada do aplicativo.';
+    }
+  };
+
   return (
     <aside className="status-panel">
       {/* HEADER */}
@@ -104,6 +165,42 @@ export default function StatusPanel({
           </a>
         </div>
       </div>
+
+      {desktopInfo && (
+        <div className="app-update-bar">
+          <div className="app-update-copy">
+            <span className="status-label">Atualização</span>
+            <p
+              className={`app-update-message ${updateStatus.status === 'error' ? 'app-update-message--error' : ''}`}
+              role={updateStatus.status === 'error' ? 'alert' : 'status'}
+              aria-live={updateStatus.status === 'error' ? 'assertive' : 'polite'}
+            >
+              {getUpdateMessage()}
+            </p>
+            {updateStatus.status === 'downloading' && (
+              <div
+                className="app-update-progress"
+                role="progressbar"
+                aria-label="Progresso do download da atualização"
+                aria-valuemin="0"
+                aria-valuemax="100"
+                aria-valuenow={Math.round(updateStatus.percent || 0)}
+              >
+                <span style={{ width: `${Math.min(100, Math.max(0, updateStatus.percent || 0))}%` }} />
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            className="app-update-btn"
+            onClick={updateStatus.status === 'downloaded' ? onInstallUpdate : onCheckForUpdates}
+            disabled={!desktopInfo.isPackaged || updateIsBusy}
+          >
+            <IconRefresh size={16} />
+            <span>{updateButtonLabel}</span>
+          </button>
+        </div>
+      )}
 
       <div className="divider"></div>
 
@@ -143,6 +240,136 @@ export default function StatusPanel({
         </div>
       </div>
 
+      {/* PER-FINGER TRACKING CONTROL */}
+      <div className="glass-card finger-control-card">
+        <div className="control-card-heading">
+          <div>
+            <span className="status-label">Controle dos dedos</span>
+            <p className="control-card-copy">Desative o rastreamento automático de dedos específicos.</p>
+          </div>
+        </div>
+        <div className="finger-control-list">
+          {fingers.map((finger, index) => (
+            <div className="finger-control-row" key={finger.name}>
+              <div className="finger-control-name">
+                <span className={`finger-state-dot ${finger.disabled ? 'finger-state-dot--disabled' : ''}`} />
+                <span>{finger.name}</span>
+                {finger.disabled && <span className="finger-disabled-label">DESATIVADO</span>}
+              </div>
+              <button
+                type="button"
+                className={`finger-toggle-btn ${finger.disabled ? 'finger-toggle-btn--enabled' : ''}`}
+                onClick={() => onToggleFinger(index)}
+                disabled={controlBusy}
+                aria-pressed={finger.disabled}
+                title={finger.disabled
+                  ? 'Reativar o controle automático deste dedo'
+                  : 'Manter este dedo na última posição durante o controle automático'}
+              >
+                {finger.disabled ? 'Ativar' : 'Desativar'}
+              </button>
+            </div>
+          ))}
+        </div>
+        <p className="control-card-footnote">Dedos desativados mantêm a última posição no rastreamento e nos movimentos gravados. O modo de manutenção ainda permite movê-los manualmente.</p>
+      </div>
+
+      {/* BLOCK GESTURES */}
+      <div className="glass-card gesture-control-card">
+        <div className="control-card-heading">
+          <div>
+            <span className="status-label">Gestos bloqueados</span>
+            <p className="control-card-copy">Uma pose bloqueada não será enviada pelo rastreamento ao vivo.</p>
+          </div>
+          <span className="gesture-count">{blockedGestures.length}</span>
+        </div>
+        <button
+          type="button"
+          className={`gesture-current-btn ${currentGestureBlocked ? 'gesture-current-btn--blocked' : ''}`}
+          onClick={() => currentGesture && onToggleGesture(currentGesture)}
+          disabled={!currentGesture || controlBusy || data.control_mode === 'maintenance' || data.motion_mode !== 'realtime'}
+        >
+          {currentGesture
+            ? `${currentGestureBlocked ? 'Liberar' : 'Bloquear'} gesto atual · ${describeGesture(currentGesture)}`
+            : 'Mostre uma mão para bloquear um gesto'}
+        </button>
+        {blockedGestures.length > 0 ? (
+          <div className="blocked-gesture-list">
+            {blockedGestures.map((gesture) => (
+              <div className="blocked-gesture-row" key={gesture}>
+                <div>
+                  <span className="blocked-gesture-name">{describeGesture(gesture)}</span>
+                  <code>{gesture}</code>
+                </div>
+                <button
+                  type="button"
+                  className="gesture-remove-btn"
+                  onClick={() => onToggleGesture(gesture)}
+                  disabled={controlBusy}
+                  aria-label={`Desbloquear gesto ${describeGesture(gesture)}`}
+                >
+                  Desbloquear
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="control-card-footnote">Nenhum gesto bloqueado.</p>
+        )}
+      </div>
+
+      {/* MAINTENANCE MODE */}
+      <div className={`glass-card maintenance-card ${isMaintenanceMode ? 'maintenance-card--active' : ''}`}>
+        <div className="control-card-heading">
+          <div>
+            <span className="status-label">Modo de manutenção</span>
+            <p className="control-card-copy">Controle cada dedo sem usar a câmera.</p>
+          </div>
+          <span className={`maintenance-indicator ${isMaintenanceMode ? 'maintenance-indicator--active' : ''}`}>
+            {isMaintenanceMode ? 'ATIVO' : 'DESATIVADO'}
+          </span>
+        </div>
+        <button
+          type="button"
+          className={`maintenance-toggle-btn ${isMaintenanceMode ? 'maintenance-toggle-btn--active' : ''}`}
+          onClick={() => onMaintenanceModeChange(!isMaintenanceMode)}
+          disabled={controlBusy}
+        >
+          {isMaintenanceMode ? 'Sair da manutenção' : 'Entrar em manutenção'}
+        </button>
+        {isMaintenanceMode && (
+          <div className="maintenance-finger-list">
+            {fingers.map((finger, index) => (
+              <div className="maintenance-finger-row" key={finger.name}>
+                <span>{finger.name}</span>
+                <div className="maintenance-finger-actions">
+                  <button
+                    type="button"
+                    className={`maintenance-finger-btn ${outputBits[index] === '1' ? 'maintenance-finger-btn--selected' : ''}`}
+                    onClick={() => onMaintenanceFingerChange(index, true)}
+                    disabled={controlBusy}
+                    aria-pressed={outputBits[index] === '1'}
+                  >
+                    Levantar
+                  </button>
+                  <button
+                    type="button"
+                    className={`maintenance-finger-btn ${outputBits[index] === '0' ? 'maintenance-finger-btn--selected' : ''}`}
+                    onClick={() => onMaintenanceFingerChange(index, false)}
+                    disabled={controlBusy}
+                    aria-pressed={outputBits[index] === '0'}
+                  >
+                    Abaixar
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {controlError && <div className="control-request-error" role="alert">{controlError}</div>}
+
       {/* MOTION RECORDING / PLAYBACK */}
       <div className={`glass-card motion-card ${data.motion_mode === 'recorded' ? 'motion-card--recorded' : ''}`}>
         <div className="motion-card-header">
@@ -164,6 +391,7 @@ export default function StatusPanel({
             type="button"
             className={`motion-mode-btn ${data.motion_mode === 'realtime' ? 'motion-mode-btn--active' : ''}`}
             onClick={() => onMotionModeChange('realtime')}
+            disabled={isMaintenanceMode}
           >
             Ao vivo
           </button>
@@ -171,7 +399,7 @@ export default function StatusPanel({
             type="button"
             className={`motion-mode-btn ${data.motion_mode === 'recorded' ? 'motion-mode-btn--active motion-mode-btn--recorded' : ''}`}
             onClick={() => onMotionModeChange('recorded')}
-            disabled={data.recording || !data.has_recording}
+            disabled={isMaintenanceMode || data.recording || !data.has_recording}
           >
             Gravado
           </button>
@@ -195,14 +423,14 @@ export default function StatusPanel({
             value={data.selected_motion_id || ''}
             onSelect={onSelectMotion}
             loading={motionLoading}
-            disabled={data.recording || motionLoading || motionList.length === 0}
+            disabled={isMaintenanceMode || data.recording || motionLoading || motionList.length === 0}
           />
           <div className="motion-crud-actions">
             <button
               type="button"
               className="motion-crud-btn"
               onClick={handleOpenRenameModal}
-              disabled={data.recording || !data.selected_motion_id}
+              disabled={isMaintenanceMode || data.recording || !data.selected_motion_id}
             >
               Renomear
             </button>
@@ -210,7 +438,7 @@ export default function StatusPanel({
               type="button"
               className="motion-crud-btn motion-crud-btn--danger"
               onClick={handleOpenDeleteModal}
-              disabled={data.recording || !data.selected_motion_id}
+              disabled={isMaintenanceMode || data.recording || !data.selected_motion_id}
             >
               Excluir
             </button>
@@ -229,6 +457,7 @@ export default function StatusPanel({
             type="button"
             className={`motion-action-btn ${data.recording ? 'motion-action-btn--stop' : 'motion-action-btn--record'}`}
             onClick={data.recording ? onStopRecording : handleOpenMotionNameModal}
+            disabled={isMaintenanceMode}
           >
             <span className="motion-action-icon">{data.recording ? '■' : '●'}</span>
             {data.recording ? 'Parar gravação' : 'Gravar movimento'}
@@ -237,7 +466,7 @@ export default function StatusPanel({
             type="button"
             className="motion-action-btn motion-action-btn--play"
             onClick={data.motion_mode === 'recorded' ? onStopPlayback : onStartPlayback}
-            disabled={data.recording || !data.has_recording}
+            disabled={isMaintenanceMode || data.recording || !data.has_recording}
           >
             <span className="motion-action-icon">{data.motion_mode === 'recorded' ? '■' : '▶'}</span>
             {data.motion_mode === 'recorded' ? 'Parar repetição' : 'Repetir movimento'}

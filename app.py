@@ -39,10 +39,6 @@ DATA_DIR = os.environ.get("INMOOV_DATA_DIR", DEFAULT_DATA_DIR)
 MOTIONS_DIR = os.path.join(DATA_DIR, "movimentos")
 FRONTEND_DIST_DIR = os.path.join(BUNDLE_DIR, "frontend", "dist")
 
-#gestos_bloqueados = ["$00100", "$10100"]
-gestos_bloqueados = []
-
-
 from pydantic import BaseModel
 
 class CameraSelection(BaseModel):
@@ -64,6 +60,23 @@ class MotionSelection(BaseModel):
 class MotionUpdateRequest(BaseModel):
     name: str
 
+
+class FingerControlSettings(BaseModel):
+    disabled_fingers: list[bool]
+
+
+class GestureSettings(BaseModel):
+    blocked_gestures: list[str]
+
+
+class MaintenanceModeRequest(BaseModel):
+    active: bool
+
+
+class MaintenanceFingerRequest(BaseModel):
+    finger: int
+    raised: bool
+
 # Estado Global
 class AppState:
     ble_connected = False
@@ -83,6 +96,12 @@ class AppState:
 
     def __init__(self):
         self.motion_lock = threading.Lock()
+        self.control_mode = "realtime"
+        self.disabled_fingers = [False, False, False, False, False]
+        self.blocked_gestures = []
+        # The firmware starts with all fingers raised and the wrist centered.
+        self.output_fingers = "11111"
+        self.output_wrist = 90
         self.motion_mode = "realtime"
         self.is_recording = False
         self.recording_started_at = None
@@ -362,23 +381,61 @@ def update_live_command(command):
     """Atualiza o comando da câmera e registra somente mudanças de pose."""
     now = time.monotonic()
     with state.motion_lock:
+        if state.control_mode == "maintenance":
+            return
+
         state.live_command = command
+        effective_command = apply_disabled_fingers_locked(command)
         if state.is_recording and state.recording_started_at is not None:
             elapsed = max(0.0, now - state.recording_started_at)
             state.recorded_duration = elapsed
-            if command != state.last_recorded_command:
-                state.recorded_motion.append({"time": elapsed, "command": command})
-                state.last_recorded_command = command
+            if effective_command != state.last_recorded_command:
+                state.recorded_motion.append({"time": elapsed, "command": effective_command})
+                state.last_recorded_command = effective_command
 
         if state.motion_mode == "realtime":
-            state.fingers_to_send = command
+            set_output_command_locked(effective_command)
+
+
+def apply_disabled_fingers_locked(command):
+    """Mantém a última posição dos dedos desativados no controle automático."""
+    finger_bits, wrist_text = command.split(",", 1)
+    desired = list(finger_bits[1:])
+    for index, disabled in enumerate(state.disabled_fingers):
+        if disabled:
+            desired[index] = state.output_fingers[index]
+    return f"${''.join(desired)},{wrist_text}"
+
+
+def set_output_command_locked(command):
+    """Atualiza o comando final e a pose usada como referência para dedos travados."""
+    state.fingers_to_send = command
+    finger_bits, wrist_text = command.split(",", 1)
+    state.output_fingers = finger_bits[1:]
+    try:
+        state.output_wrist = int(wrist_text)
+    except ValueError:
+        state.output_wrist = 90
+
+
+def get_control_status():
+    with state.motion_lock:
+        return {
+            "control_mode": state.control_mode,
+            "disabled_fingers": list(state.disabled_fingers),
+            "blocked_gestures": list(state.blocked_gestures),
+        }
 
 
 def update_playback_command():
     """Seleciona a pose correspondente ao instante atual do loop gravado."""
     now = time.monotonic()
     with state.motion_lock:
-        if state.motion_mode != "recorded" or not state.recorded_motion:
+        if (
+            state.control_mode == "maintenance"
+            or state.motion_mode != "recorded"
+            or not state.recorded_motion
+        ):
             return
 
         if state.playback_started_at is None:
@@ -386,7 +443,8 @@ def update_playback_command():
 
         duration = state.recorded_duration
         if duration <= 0:
-            state.fingers_to_send = state.recorded_motion[0]["command"]
+            selected_command = state.recorded_motion[0]["command"]
+            set_output_command_locked(apply_disabled_fingers_locked(selected_command))
             return
 
         elapsed = (now - state.playback_started_at) % duration
@@ -395,7 +453,7 @@ def update_playback_command():
             if sample["time"] > elapsed:
                 break
             selected_command = sample["command"]
-        state.fingers_to_send = selected_command
+        set_output_command_locked(apply_disabled_fingers_locked(selected_command))
 
 
 def get_motion_status():
@@ -427,9 +485,9 @@ def start_recording(name, motion_id):
         state.selected_motion_id = None
         state.selected_motion_name = None
 
-        if state.live_command:
-            state.recorded_motion.append({"time": 0.0, "command": state.live_command})
-            state.last_recorded_command = state.live_command
+        initial_command = f"${state.output_fingers},{state.output_wrist:03d}"
+        state.recorded_motion.append({"time": 0.0, "command": initial_command})
+        state.last_recorded_command = initial_command
 
 
 def stop_recording():
@@ -546,7 +604,14 @@ def camera_thread_func():
             fingers_str = "$" + "".join(map(str, fingers))
             payload_str = f"{fingers_str},{wrist_angle:03d}"
             
-            if fingers_str in gestos_bloqueados:
+            with state.motion_lock:
+                control_mode = state.control_mode
+                motion_mode = state.motion_mode
+                gesture_is_blocked = fingers_str in state.blocked_gestures
+
+            if control_mode == "maintenance":
+                status_msg = "MAINTENANCE"
+            elif motion_mode == "realtime" and gesture_is_blocked:
                 status_msg = "BLOCKED"
             else:
                 status_msg = "OK"
@@ -628,7 +693,7 @@ async def api_reset_position():
         state.recording_started_at = None
         state.playback_started_at = None
         state.live_command = "$00000,090"
-        state.fingers_to_send = "$00000,090"
+        set_output_command_locked("$00000,090")
     if state.ble_connected and state.ble_client:
         try:
             await await_ble(write_ble_command("$00000,090"))
@@ -636,6 +701,67 @@ async def api_reset_position():
         except Exception as e:
             return {"status": "error", "message": str(e)}
     return {"status": "ok", "message": "State updated, but BLE not connected"}
+
+
+@app.put("/api/finger-controls")
+async def api_set_finger_controls(settings: FingerControlSettings):
+    if len(settings.disabled_fingers) != 5:
+        raise HTTPException(status_code=400, detail="Informe o estado dos cinco dedos.")
+
+    with state.motion_lock:
+        state.disabled_fingers = list(settings.disabled_fingers)
+    return {"status": "ok", **get_control_status()}
+
+
+@app.put("/api/gestures")
+async def api_set_blocked_gestures(settings: GestureSettings):
+    unique_gestures = list(dict.fromkeys(settings.blocked_gestures))
+    if any(not re.fullmatch(r"\$[01]{5}", gesture) for gesture in unique_gestures):
+        raise HTTPException(status_code=400, detail="Cada gesto deve conter cinco bits válidos.")
+
+    with state.motion_lock:
+        state.blocked_gestures = unique_gestures
+    return {"status": "ok", **get_control_status()}
+
+
+@app.post("/api/maintenance/mode")
+async def api_set_maintenance_mode(request: MaintenanceModeRequest):
+    with state.motion_lock:
+        if request.active:
+            if state.is_recording:
+                raise HTTPException(status_code=409, detail="Pare a gravação antes de entrar no modo de manutenção.")
+            state.control_mode = "maintenance"
+            state.motion_mode = "realtime"
+            state.playback_started_at = None
+            command = f"${state.output_fingers},{state.output_wrist:03d}"
+            set_output_command_locked(command)
+        else:
+            state.control_mode = "realtime"
+            if state.live_command:
+                command = apply_disabled_fingers_locked(state.live_command)
+                set_output_command_locked(command)
+            else:
+                command = f"${state.output_fingers},{state.output_wrist:03d}"
+                set_output_command_locked(command)
+
+    return {"status": "ok", **get_control_status()}
+
+
+@app.post("/api/maintenance/finger")
+async def api_set_maintenance_finger(request: MaintenanceFingerRequest):
+    if request.finger < 0 or request.finger >= 5:
+        raise HTTPException(status_code=400, detail="Dedo inválido.")
+
+    with state.motion_lock:
+        if state.control_mode != "maintenance":
+            raise HTTPException(status_code=409, detail="Ative o modo de manutenção para mover os dedos manualmente.")
+
+        fingers = list(state.output_fingers)
+        fingers[request.finger] = "1" if request.raised else "0"
+        command = f"${''.join(fingers)},{state.output_wrist:03d}"
+        set_output_command_locked(command)
+
+    return {"status": "ok", **get_control_status(), "tx_command": command}
 
 
 @app.get("/api/motions")
@@ -655,6 +781,10 @@ async def api_start_motion_recording(request: MotionRecordRequest):
         raise HTTPException(status_code=400, detail="Informe um nome para o movimento.")
     if len(name) > 80:
         raise HTTPException(status_code=400, detail="O nome deve ter no máximo 80 caracteres.")
+
+    with state.motion_lock:
+        if state.control_mode == "maintenance":
+            raise HTTPException(status_code=409, detail="Saia do modo de manutenção antes de gravar um movimento.")
 
     motion_id = motion_id_from_name(name)
     if motion_file_path(motion_id) and os.path.exists(motion_file_path(motion_id)):
@@ -701,6 +831,10 @@ async def api_stop_motion_recording():
 
 @app.post("/api/motion/select")
 async def api_select_motion(selection: MotionSelection):
+    with state.motion_lock:
+        if state.control_mode == "maintenance":
+            raise HTTPException(status_code=409, detail="Saia do modo de manutenção antes de selecionar um movimento.")
+
     motion = load_saved_motion(selection.motion_id)
     if motion is None:
         raise HTTPException(status_code=404, detail="Movimento não encontrado.")
@@ -714,7 +848,8 @@ async def api_select_motion(selection: MotionSelection):
         state.selected_motion_name = motion["name"]
         if state.motion_mode == "recorded":
             state.playback_started_at = time.monotonic()
-            state.fingers_to_send = state.recorded_motion[0]["command"]
+            command = state.recorded_motion[0]["command"]
+            set_output_command_locked(apply_disabled_fingers_locked(command))
 
     return {"status": "selected", **get_motion_status()}
 
@@ -782,7 +917,8 @@ async def api_delete_motion(motion_id: str):
             if state.motion_mode == "recorded":
                 state.motion_mode = "realtime"
                 state.playback_started_at = None
-                state.fingers_to_send = state.live_command
+                if state.live_command:
+                    set_output_command_locked(apply_disabled_fingers_locked(state.live_command))
 
     return {"status": "deleted", **get_motion_status()}
 
@@ -793,6 +929,9 @@ async def api_set_motion_mode(selection: MotionModeSelection):
         raise HTTPException(status_code=400, detail="Modo deve ser 'realtime' ou 'recorded'.")
 
     with state.motion_lock:
+        if state.control_mode == "maintenance":
+            raise HTTPException(status_code=409, detail="Saia do modo de manutenção para controlar movimentos gravados.")
+
         if selection.mode == "recorded" and not state.recorded_motion:
             raise HTTPException(status_code=400, detail="Nenhum movimento gravado disponível.")
 
@@ -801,11 +940,12 @@ async def api_set_motion_mode(selection: MotionModeSelection):
             state.is_recording = False
             state.recording_started_at = None
             state.playback_started_at = time.monotonic()
-            state.fingers_to_send = state.recorded_motion[0]["command"]
+            command = state.recorded_motion[0]["command"]
+            set_output_command_locked(apply_disabled_fingers_locked(command))
         else:
             state.playback_started_at = None
             if state.live_command:
-                state.fingers_to_send = state.live_command
+                set_output_command_locked(apply_disabled_fingers_locked(state.live_command))
 
     return {"status": "ok", **get_motion_status()}
 
@@ -855,6 +995,7 @@ async def websocket_endpoint(websocket: WebSocket):
         while True:
             if state.current_frame:
                 motion = get_motion_status()
+                controls = get_control_status()
                 payload = {
                     "frame": state.current_frame,
                     "fps": state.fps,
@@ -872,7 +1013,10 @@ async def websocket_endpoint(websocket: WebSocket):
                     "recorded_count": motion["recorded_count"],
                     "recorded_duration": motion["recorded_duration"],
                     "selected_motion_id": motion["selected_motion_id"],
-                    "selected_motion_name": motion["selected_motion_name"]
+                    "selected_motion_name": motion["selected_motion_name"],
+                    "control_mode": controls["control_mode"],
+                    "disabled_fingers": controls["disabled_fingers"],
+                    "blocked_gestures": controls["blocked_gestures"]
                 }
                 await websocket.send_text(json.dumps(payload))
             await asyncio.sleep(0.03) # ~30 FPS limit for WS transmission

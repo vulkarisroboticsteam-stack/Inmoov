@@ -22,7 +22,10 @@ function App() {
     recorded_count: 0,
     recorded_duration: 0,
     selected_motion_id: null,
-    selected_motion_name: null
+    selected_motion_name: null,
+    control_mode: 'realtime',
+    disabled_fingers: [false, false, false, false, false],
+    blocked_gestures: []
   });
 
   const [cameraIndex, setCameraIndex] = useState(0);
@@ -32,8 +35,34 @@ function App() {
   const [motionLoadError, setMotionLoadError] = useState(null);
   const [motionName, setMotionName] = useState('');
   const [motionError, setMotionError] = useState(null);
+  const [controlError, setControlError] = useState(null);
+  const [controlBusy, setControlBusy] = useState(false);
+  const [desktopInfo, setDesktopInfo] = useState(null);
+  const [updateStatus, setUpdateStatus] = useState({ status: 'idle' });
 
   const ws = useRef(null);
+
+  useEffect(() => {
+    const desktop = window.inmoovDesktop;
+    if (!desktop) return undefined;
+
+    let mounted = true;
+    const unsubscribe = desktop.onUpdateStatus((status) => {
+      if (mounted) setUpdateStatus(status);
+    });
+    desktop.getInfo()
+      .then((info) => {
+        if (mounted) setDesktopInfo(info);
+      })
+      .catch((error) => {
+        if (mounted) setUpdateStatus({ status: 'error', message: error.message });
+      });
+
+    return () => {
+      mounted = false;
+      unsubscribe();
+    };
+  }, []);
 
   const loadMotions = useCallback(async () => {
     setMotionLoading(true);
@@ -153,6 +182,98 @@ function App() {
     body: JSON.stringify({ mode })
   });
 
+  const handleControlRequest = async (endpoint, body, method = 'POST') => {
+    setControlBusy(true);
+    setControlError(null);
+    try {
+      const res = await fetch(endpoint, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      const response = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(response.detail || 'Não foi possível atualizar os controles.');
+      }
+      setData((current) => ({
+        ...current,
+        control_mode: response.control_mode ?? current.control_mode,
+        disabled_fingers: response.disabled_fingers ?? current.disabled_fingers,
+        blocked_gestures: response.blocked_gestures ?? current.blocked_gestures,
+        tx_command: response.tx_command ?? current.tx_command
+      }));
+      return response;
+    } catch (err) {
+      setControlError(err.message);
+      return null;
+    } finally {
+      setControlBusy(false);
+    }
+  };
+
+  const handleToggleFinger = (fingerIndex) => {
+    const disabledFingers = [...(data.disabled_fingers || [false, false, false, false, false])];
+    disabledFingers[fingerIndex] = !disabledFingers[fingerIndex];
+    return handleControlRequest('/api/finger-controls', { disabled_fingers: disabledFingers }, 'PUT');
+  };
+
+  const handleToggleGesture = (gesture) => {
+    const blockedGestures = data.blocked_gestures || [];
+    const nextGestures = blockedGestures.includes(gesture)
+      ? blockedGestures.filter((item) => item !== gesture)
+      : [...blockedGestures, gesture];
+    return handleControlRequest('/api/gestures', { blocked_gestures: nextGestures }, 'PUT');
+  };
+
+  const handleMaintenanceModeChange = (active) => handleControlRequest(
+    '/api/maintenance/mode',
+    { active }
+  );
+
+  const handleMaintenanceFingerChange = (finger, raised) => handleControlRequest(
+    '/api/maintenance/finger',
+    { finger, raised }
+  );
+
+  const handleCheckForUpdates = async () => {
+    const desktop = window.inmoovDesktop;
+    if (!desktop || !desktopInfo?.isPackaged) return;
+
+    try {
+      if (desktopInfo.platform === 'darwin') {
+        await desktop.openLatestRelease();
+        setUpdateStatus({ status: 'manual' });
+        return;
+      }
+
+      setUpdateStatus({ status: 'checking' });
+      const result = await desktop.checkForUpdates();
+      if (!result.ok) {
+        setUpdateStatus({
+          status: result.manual ? 'manual' : 'error',
+          message: result.message,
+        });
+        if (result.manual) await desktop.openLatestRelease();
+      }
+    } catch (error) {
+      setUpdateStatus({
+        status: 'error',
+        message: error.message || 'Não foi possível consultar as releases do GitHub.',
+      });
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    try {
+      const result = await window.inmoovDesktop?.installUpdate();
+      if (result && !result.ok) {
+        setUpdateStatus({ status: 'error', message: result.message });
+      }
+    } catch (error) {
+      setUpdateStatus({ status: 'error', message: error.message });
+    }
+  };
+
   useEffect(() => {
     const connectWs = () => {
       const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -184,7 +305,12 @@ function App() {
           recorded_count: payload.recorded_count || 0,
           recorded_duration: payload.recorded_duration || 0,
           selected_motion_id: payload.selected_motion_id || null,
-          selected_motion_name: payload.selected_motion_name || null
+          selected_motion_name: payload.selected_motion_name || null,
+          control_mode: payload.control_mode || 'realtime',
+          disabled_fingers: Array.isArray(payload.disabled_fingers)
+            ? payload.disabled_fingers
+            : [false, false, false, false, false],
+          blocked_gestures: Array.isArray(payload.blocked_gestures) ? payload.blocked_gestures : []
         });
       };
 
@@ -217,11 +343,11 @@ function App() {
   };
 
   const fingers = [
-    { name: 'Polegar', active: getFingerState(0) },
-    { name: 'Indicador', active: getFingerState(1) },
-    { name: 'Médio', active: getFingerState(2) },
-    { name: 'Anelar', active: getFingerState(3) },
-    { name: 'Mínimo', active: getFingerState(4) },
+    { name: 'Polegar', active: getFingerState(0), disabled: data.disabled_fingers[0] },
+    { name: 'Indicador', active: getFingerState(1), disabled: data.disabled_fingers[1] },
+    { name: 'Médio', active: getFingerState(2), disabled: data.disabled_fingers[2] },
+    { name: 'Anelar', active: getFingerState(3), disabled: data.disabled_fingers[3] },
+    { name: 'Mínimo', active: getFingerState(4), disabled: data.disabled_fingers[4] },
   ];
 
   return (
@@ -257,6 +383,16 @@ function App() {
           onDeleteMotion={handleDeleteMotion}
           onClearMotionError={() => setMotionError(null)}
           motionError={motionError}
+          onToggleFinger={handleToggleFinger}
+          onToggleGesture={handleToggleGesture}
+          onMaintenanceModeChange={handleMaintenanceModeChange}
+          onMaintenanceFingerChange={handleMaintenanceFingerChange}
+          controlBusy={controlBusy}
+          controlError={controlError}
+          desktopInfo={desktopInfo}
+          updateStatus={updateStatus}
+          onCheckForUpdates={handleCheckForUpdates}
+          onInstallUpdate={handleInstallUpdate}
         />
       </div>
     </>

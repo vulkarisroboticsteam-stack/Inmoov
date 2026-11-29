@@ -1,8 +1,11 @@
-const { app, BrowserWindow, dialog } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
+const { autoUpdater } = require('electron-updater');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
+
+const RELEASES_URL = 'https://github.com/vulkarisroboticsteam-stack/Inmoov/releases/latest';
 
 app.setName('InMoov Hub');
 app.setAppUserModelId('com.vulkaris.inmoovhub');
@@ -15,6 +18,85 @@ let backendLog = null;
 let backendFailure = null;
 let serverUrl = null;
 let mainWindow = null;
+let updateReady = false;
+
+autoUpdater.autoDownload = true;
+autoUpdater.autoInstallOnAppQuit = false;
+autoUpdater.allowPrerelease = false;
+
+function sendUpdateStatus(status) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('updates:status', status);
+  }
+}
+
+autoUpdater.on('checking-for-update', () => {
+  sendUpdateStatus({ status: 'checking' });
+});
+
+autoUpdater.on('update-available', (info) => {
+  updateReady = false;
+  sendUpdateStatus({ status: 'available', version: info.version });
+});
+
+autoUpdater.on('update-not-available', (info) => {
+  sendUpdateStatus({ status: 'not-available', version: info.version });
+});
+
+autoUpdater.on('download-progress', (progress) => {
+  sendUpdateStatus({
+    status: 'downloading',
+    percent: progress.percent,
+    transferred: progress.transferred,
+    total: progress.total,
+  });
+});
+
+autoUpdater.on('update-downloaded', (info) => {
+  updateReady = true;
+  sendUpdateStatus({ status: 'downloaded', version: info.version });
+});
+
+autoUpdater.on('error', (error) => {
+  sendUpdateStatus({ status: 'error', message: error.message || 'Falha ao verificar atualizações.' });
+});
+
+ipcMain.handle('desktop:get-info', () => ({
+  version: app.getVersion(),
+  platform: process.platform,
+  isPackaged: app.isPackaged,
+}));
+
+ipcMain.handle('updates:check', async () => {
+  if (!app.isPackaged) {
+    return { ok: false, message: 'A atualização está disponível nas versões instaladas do aplicativo.' };
+  }
+  if (process.platform === 'darwin') {
+    return { ok: false, manual: true, message: 'No macOS, abra a release para baixar o instalador.' };
+  }
+
+  try {
+    await autoUpdater.checkForUpdates();
+    return { ok: true };
+  } catch (error) {
+    const message = error.message || 'Não foi possível consultar as releases do GitHub.';
+    sendUpdateStatus({ status: 'error', message });
+    return { ok: false, message };
+  }
+});
+
+ipcMain.handle('updates:install', () => {
+  if (!updateReady) {
+    return { ok: false, message: 'O download da atualização ainda não terminou.' };
+  }
+  autoUpdater.quitAndInstall(false, true);
+  return { ok: true };
+});
+
+ipcMain.handle('updates:open-release', async () => {
+  await shell.openExternal(RELEASES_URL);
+  return { ok: true };
+});
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -92,6 +174,7 @@ async function openWindow(url) {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      preload: path.join(__dirname, 'preload.cjs'),
     },
   });
 
