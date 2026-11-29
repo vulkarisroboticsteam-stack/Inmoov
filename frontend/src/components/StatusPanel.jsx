@@ -34,6 +34,7 @@ export default function StatusPanel({
   onClearMotionError,
   motionError,
   onToggleFinger,
+  onToggleFingerDirection,
   onToggleGesture,
   onMaintenanceModeChange,
   onMaintenanceFingerChange,
@@ -99,8 +100,8 @@ export default function StatusPanel({
     return names.length ? names.join(' + ') : 'Punho fechado';
   };
 
-  const outputBits = /^\$[01]{5},\d{3}$/.test(data.tx_command || '')
-    ? data.tx_command.slice(1, 6)
+  const outputBits = /^[01]{5}$/.test(data.output_fingers || '')
+    ? data.output_fingers
     : '11111';
   const updateIsBusy = ['checking', 'available', 'downloading'].includes(updateStatus.status);
   const updateButtonLabel = updateStatus.status === 'downloaded'
@@ -245,7 +246,7 @@ export default function StatusPanel({
         <div className="control-card-heading">
           <div>
             <span className="status-label">Controle dos dedos</span>
-            <p className="control-card-copy">Desative o rastreamento automático de dedos específicos.</p>
+            <p className="control-card-copy">Desative dedos ou inverta a direção dos motores individualmente.</p>
           </div>
         </div>
         <div className="finger-control-list">
@@ -255,23 +256,38 @@ export default function StatusPanel({
                 <span className={`finger-state-dot ${finger.disabled ? 'finger-state-dot--disabled' : ''}`} />
                 <span>{finger.name}</span>
                 {finger.disabled && <span className="finger-disabled-label">DESATIVADO</span>}
+                {finger.inverted && <span className="finger-inverted-label">INV</span>}
               </div>
-              <button
-                type="button"
-                className={`finger-toggle-btn ${finger.disabled ? 'finger-toggle-btn--enabled' : ''}`}
-                onClick={() => onToggleFinger(index)}
-                disabled={controlBusy}
-                aria-pressed={finger.disabled}
-                title={finger.disabled
-                  ? 'Reativar o controle automático deste dedo'
-                  : 'Manter este dedo na última posição durante o controle automático'}
-              >
-                {finger.disabled ? 'Ativar' : 'Desativar'}
-              </button>
+              <div className="finger-control-actions">
+                <button
+                  type="button"
+                  className={`motor-direction-btn ${finger.inverted ? 'motor-direction-btn--inverted' : ''}`}
+                  onClick={() => onToggleFingerDirection(index)}
+                  disabled={controlBusy}
+                  aria-pressed={finger.inverted}
+                  title={finger.inverted
+                    ? `Restaurar a direção normal do motor do dedo ${finger.name}`
+                    : `Inverter a direção do motor do dedo ${finger.name}`}
+                >
+                  {finger.inverted ? 'Normal' : 'Inverter'}
+                </button>
+                <button
+                  type="button"
+                  className={`finger-toggle-btn ${finger.disabled ? 'finger-toggle-btn--enabled' : ''}`}
+                  onClick={() => onToggleFinger(index)}
+                  disabled={controlBusy}
+                  aria-pressed={finger.disabled}
+                  title={finger.disabled
+                    ? 'Reativar o controle automático deste dedo'
+                    : 'Manter este dedo na última posição durante o controle automático'}
+                >
+                  {finger.disabled ? 'Ativar' : 'Desativar'}
+                </button>
+              </div>
             </div>
           ))}
         </div>
-        <p className="control-card-footnote">Dedos desativados mantêm a última posição no rastreamento e nos movimentos gravados. O modo de manutenção ainda permite movê-los manualmente.</p>
+        <p className="control-card-footnote">A inversão troca levantar e abaixar para o motor e fica salva. Dedos desativados mantêm a última posição, mas ainda podem ser movidos no modo de manutenção.</p>
       </div>
 
       {/* BLOCK GESTURES */}

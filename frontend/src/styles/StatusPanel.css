@@ -314,7 +314,22 @@
   letter-spacing: 0.45px;
 }
 
+.finger-inverted-label {
+  color: var(--color-primary-light);
+  font-size: 0.54rem;
+  font-weight: 800;
+  letter-spacing: 0.45px;
+}
+
+.finger-control-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 0.3rem;
+}
+
 .finger-toggle-btn,
+.motor-direction-btn,
 .gesture-remove-btn {
   flex: 0 0 auto;
   padding: 0.28rem 0.5rem;
@@ -330,6 +345,7 @@
 }
 
 .finger-toggle-btn:hover:not(:disabled),
+.motor-direction-btn:hover:not(:disabled),
 .gesture-remove-btn:hover:not(:disabled) {
   border-color: var(--color-primary);
   color: var(--color-primary-light);
@@ -342,10 +358,23 @@
   background: rgba(255, 107, 26, 0.08);
 }
 
+.motor-direction-btn--inverted {
+  border-color: var(--color-border-accent);
+  color: var(--color-accent-light);
+  background: rgba(255, 107, 26, 0.08);
+}
+
 .finger-toggle-btn:disabled,
+.motor-direction-btn:disabled,
 .gesture-remove-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.finger-toggle-btn:focus-visible,
+.motor-direction-btn:focus-visible {
+  outline: 2px solid var(--color-primary-light);
+  outline-offset: 2px;
 }
 
 .control-card-footnote {

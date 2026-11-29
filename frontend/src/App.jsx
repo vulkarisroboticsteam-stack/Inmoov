@@ -25,6 +25,8 @@ function App() {
     selected_motion_name: null,
     control_mode: 'realtime',
     disabled_fingers: [false, false, false, false, false],
+    inverted_fingers: [false, false, false, false, false],
+    output_fingers: '11111',
     blocked_gestures: []
   });
 
@@ -199,6 +201,8 @@ function App() {
         ...current,
         control_mode: response.control_mode ?? current.control_mode,
         disabled_fingers: response.disabled_fingers ?? current.disabled_fingers,
+        inverted_fingers: response.inverted_fingers ?? current.inverted_fingers,
+        output_fingers: response.output_fingers ?? current.output_fingers,
         blocked_gestures: response.blocked_gestures ?? current.blocked_gestures,
         tx_command: response.tx_command ?? current.tx_command
       }));
@@ -215,6 +219,12 @@ function App() {
     const disabledFingers = [...(data.disabled_fingers || [false, false, false, false, false])];
     disabledFingers[fingerIndex] = !disabledFingers[fingerIndex];
     return handleControlRequest('/api/finger-controls', { disabled_fingers: disabledFingers }, 'PUT');
+  };
+
+  const handleToggleFingerDirection = (fingerIndex) => {
+    const invertedFingers = [...(data.inverted_fingers || [false, false, false, false, false])];
+    invertedFingers[fingerIndex] = !invertedFingers[fingerIndex];
+    return handleControlRequest('/api/finger-directions', { inverted_fingers: invertedFingers }, 'PUT');
   };
 
   const handleToggleGesture = (gesture) => {
@@ -310,6 +320,10 @@ function App() {
           disabled_fingers: Array.isArray(payload.disabled_fingers)
             ? payload.disabled_fingers
             : [false, false, false, false, false],
+          inverted_fingers: Array.isArray(payload.inverted_fingers)
+            ? payload.inverted_fingers
+            : [false, false, false, false, false],
+          output_fingers: payload.output_fingers || '11111',
           blocked_gestures: Array.isArray(payload.blocked_gestures) ? payload.blocked_gestures : []
         });
       };
@@ -343,11 +357,11 @@ function App() {
   };
 
   const fingers = [
-    { name: 'Polegar', active: getFingerState(0), disabled: data.disabled_fingers[0] },
-    { name: 'Indicador', active: getFingerState(1), disabled: data.disabled_fingers[1] },
-    { name: 'Médio', active: getFingerState(2), disabled: data.disabled_fingers[2] },
-    { name: 'Anelar', active: getFingerState(3), disabled: data.disabled_fingers[3] },
-    { name: 'Mínimo', active: getFingerState(4), disabled: data.disabled_fingers[4] },
+    { name: 'Polegar', active: getFingerState(0), disabled: data.disabled_fingers[0], inverted: data.inverted_fingers[0] },
+    { name: 'Indicador', active: getFingerState(1), disabled: data.disabled_fingers[1], inverted: data.inverted_fingers[1] },
+    { name: 'Médio', active: getFingerState(2), disabled: data.disabled_fingers[2], inverted: data.inverted_fingers[2] },
+    { name: 'Anelar', active: getFingerState(3), disabled: data.disabled_fingers[3], inverted: data.inverted_fingers[3] },
+    { name: 'Mínimo', active: getFingerState(4), disabled: data.disabled_fingers[4], inverted: data.inverted_fingers[4] },
   ];
 
   return (
@@ -384,6 +398,7 @@ function App() {
           onClearMotionError={() => setMotionError(null)}
           motionError={motionError}
           onToggleFinger={handleToggleFinger}
+          onToggleFingerDirection={handleToggleFingerDirection}
           onToggleGesture={handleToggleGesture}
           onMaintenanceModeChange={handleMaintenanceModeChange}
           onMaintenanceFingerChange={handleMaintenanceFingerChange}

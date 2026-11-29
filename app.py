@@ -37,6 +37,7 @@ BUNDLE_DIR = getattr(sys, "_MEIPASS", APP_DIR)
 DEFAULT_DATA_DIR = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else APP_DIR
 DATA_DIR = os.environ.get("INMOOV_DATA_DIR", DEFAULT_DATA_DIR)
 MOTIONS_DIR = os.path.join(DATA_DIR, "movimentos")
+SETTINGS_FILE = os.path.join(DATA_DIR, "inmoov_settings.json")
 FRONTEND_DIST_DIR = os.path.join(BUNDLE_DIR, "frontend", "dist")
 
 from pydantic import BaseModel
@@ -65,6 +66,10 @@ class FingerControlSettings(BaseModel):
     disabled_fingers: list[bool]
 
 
+class FingerDirectionSettings(BaseModel):
+    inverted_fingers: list[bool]
+
+
 class GestureSettings(BaseModel):
     blocked_gestures: list[str]
 
@@ -76,6 +81,49 @@ class MaintenanceModeRequest(BaseModel):
 class MaintenanceFingerRequest(BaseModel):
     finger: int
     raised: bool
+
+
+def load_inverted_fingers():
+    try:
+        with open(SETTINGS_FILE, "r", encoding="utf-8") as file:
+            settings = json.load(file)
+        inverted_fingers = settings.get("inverted_fingers") if isinstance(settings, dict) else None
+        if (
+            isinstance(inverted_fingers, list)
+            and len(inverted_fingers) == 5
+            and all(isinstance(value, bool) for value in inverted_fingers)
+        ):
+            return inverted_fingers
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        pass
+    return [False, False, False, False, False]
+
+
+def save_inverted_fingers(inverted_fingers):
+    os.makedirs(DATA_DIR, exist_ok=True)
+    settings = {}
+    try:
+        with open(SETTINGS_FILE, "r", encoding="utf-8") as file:
+            existing_settings = json.load(file)
+        if isinstance(existing_settings, dict):
+            settings = existing_settings
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        pass
+
+    settings["inverted_fingers"] = list(inverted_fingers)
+    temporary_path = f"{SETTINGS_FILE}.tmp"
+    try:
+        with open(temporary_path, "w", encoding="utf-8", newline="\n") as file:
+            json.dump(settings, file, ensure_ascii=False, indent=2)
+            file.write("\n")
+        os.replace(temporary_path, SETTINGS_FILE)
+    except OSError:
+        try:
+            os.remove(temporary_path)
+        except OSError:
+            pass
+        raise
+
 
 # Estado Global
 class AppState:
@@ -98,6 +146,7 @@ class AppState:
         self.motion_lock = threading.Lock()
         self.control_mode = "realtime"
         self.disabled_fingers = [False, False, False, False, False]
+        self.inverted_fingers = load_inverted_fingers()
         self.blocked_gestures = []
         # The firmware starts with all fingers raised and the wrist centered.
         self.output_fingers = "11111"
@@ -408,10 +457,14 @@ def apply_disabled_fingers_locked(command):
 
 
 def set_output_command_locked(command):
-    """Atualiza o comando final e a pose usada como referência para dedos travados."""
-    state.fingers_to_send = command
+    """Mapeia a pose lógica para os bits enviados aos motores."""
     finger_bits, wrist_text = command.split(",", 1)
     state.output_fingers = finger_bits[1:]
+    motor_bits = [
+        str(1 - int(bit)) if state.inverted_fingers[index] else bit
+        for index, bit in enumerate(state.output_fingers)
+    ]
+    state.fingers_to_send = f"${''.join(motor_bits)},{wrist_text}"
     try:
         state.output_wrist = int(wrist_text)
     except ValueError:
@@ -423,7 +476,10 @@ def get_control_status():
         return {
             "control_mode": state.control_mode,
             "disabled_fingers": list(state.disabled_fingers),
+            "inverted_fingers": list(state.inverted_fingers),
+            "output_fingers": state.output_fingers,
             "blocked_gestures": list(state.blocked_gestures),
+            "tx_command": state.fingers_to_send or "",
         }
 
 
@@ -694,9 +750,10 @@ async def api_reset_position():
         state.playback_started_at = None
         state.live_command = "$00000,090"
         set_output_command_locked("$00000,090")
+        reset_command = state.fingers_to_send
     if state.ble_connected and state.ble_client:
         try:
-            await await_ble(write_ble_command("$00000,090"))
+            await await_ble(write_ble_command(reset_command))
             return {"status": "ok", "message": "Reset command sent"}
         except Exception as e:
             return {"status": "error", "message": str(e)}
@@ -710,6 +767,26 @@ async def api_set_finger_controls(settings: FingerControlSettings):
 
     with state.motion_lock:
         state.disabled_fingers = list(settings.disabled_fingers)
+    return {"status": "ok", **get_control_status()}
+
+
+@app.put("/api/finger-directions")
+async def api_set_finger_directions(settings: FingerDirectionSettings):
+    if len(settings.inverted_fingers) != 5:
+        raise HTTPException(status_code=400, detail="Informe a direção dos cinco motores.")
+
+    with state.motion_lock:
+        previous_directions = list(state.inverted_fingers)
+        current_pose = f"${state.output_fingers},{state.output_wrist:03d}"
+        state.inverted_fingers = list(settings.inverted_fingers)
+        set_output_command_locked(current_pose)
+        try:
+            save_inverted_fingers(state.inverted_fingers)
+        except OSError as error:
+            state.inverted_fingers = previous_directions
+            set_output_command_locked(current_pose)
+            raise HTTPException(status_code=500, detail=f"Não foi possível salvar a calibração dos motores: {error}")
+
     return {"status": "ok", **get_control_status()}
 
 
@@ -761,7 +838,7 @@ async def api_set_maintenance_finger(request: MaintenanceFingerRequest):
         command = f"${''.join(fingers)},{state.output_wrist:03d}"
         set_output_command_locked(command)
 
-    return {"status": "ok", **get_control_status(), "tx_command": command}
+    return {"status": "ok", **get_control_status()}
 
 
 @app.get("/api/motions")
@@ -1016,6 +1093,8 @@ async def websocket_endpoint(websocket: WebSocket):
                     "selected_motion_name": motion["selected_motion_name"],
                     "control_mode": controls["control_mode"],
                     "disabled_fingers": controls["disabled_fingers"],
+                    "inverted_fingers": controls["inverted_fingers"],
+                    "output_fingers": controls["output_fingers"],
                     "blocked_gestures": controls["blocked_gestures"]
                 }
                 await websocket.send_text(json.dumps(payload))
